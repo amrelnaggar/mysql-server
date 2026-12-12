@@ -9899,6 +9899,19 @@ static bool create_table_impl(
     create_info->data_file_name = create_info->index_file_name = nullptr;
   }
 
+  // InnoDB constructs file-per-table paths independently of the SQL
+  // filename. Preserve explicit table locations and shared tablespaces.
+  if (create_info->db_type->db_type == DB_TYPE_INNODB &&
+      !is_temp_table(*create_info) && !create_info->data_file_name &&
+      !create_info->tablespace && schema.options().exists("data_directory")) {
+    dd::String_type parent;
+    if (schema.options().get("data_directory", &parent)) return true;
+    const char *directory = parent.c_str();
+    if (prepare_index_and_data_dir_path(thd, &directory, nullptr, table_name))
+      return true;
+    create_info->data_file_name = directory;
+  }
+
   if (thd->variables.keep_files_on_create)
     create_info->options |= HA_CREATE_KEEP_FILES;
 
