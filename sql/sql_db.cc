@@ -38,7 +38,10 @@
 #include <unistd.h>
 #endif
 #include <atomic>
+#include <mutex>
 #include <set>
+#include <shared_mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "lex_string.h"
@@ -75,6 +78,7 @@
 #include "sql/dd/impl/tables/dd_properties.h"  // dd::tables:DD_properties
 #include "sql/dd/string_type.h"
 #include "sql/dd/types/abstract_table.h"
+#include "sql/dd/properties.h"
 #include "sql/dd/types/schema.h"
 #include "sql/debug_sync.h"     // DEBUG_SYNC
 #include "sql/derror.h"         // ER_THD
@@ -96,6 +100,8 @@
 #include "sql/sql_const.h"
 #include "sql/sql_error.h"
 #include "sql/sql_handler.h"  // mysql_ha_rm_tables
+#include "scope_guard.h"
+#include "sql/sql_parse.h"  // test_if_data_home_dir
 #include "sql/sql_table.h"    // build_table_filename
 #include "sql/system_variables.h"
 #include "sql/table.h"  // Table_ref
@@ -380,6 +386,50 @@ class Create_db_cleanup_handler {
     if (!opt_initialize) innodb_hton->post_ddl(m_thd);
   }
 };
+
+namespace {
+// The schema MDL serializes DDL for each name. The mutex also protects
+// filename lookups from other threads and DDL on unrelated schemas.
+std::shared_mutex directory_mutex;
+std::unordered_map<std::string, std::string> directory_parents;
+std::atomic<bool> have_external_schemas{false};
+
+std::string directory_key(const char *db) {
+  if (lower_case_table_names != 2) return db;
+  std::string name(db);
+  my_casedn_str(&my_charset_utf8mb3_tolower_ci, name.data());
+  name.resize(strlen(name.c_str()));
+  return name;
+}
+
+void set_schema_directory(const char *db, const char *parent) {
+  std::unique_lock lock(directory_mutex);
+  if (parent)
+    directory_parents[directory_key(db)] = parent;
+  else
+    directory_parents.erase(directory_key(db));
+  have_external_schemas = !directory_parents.empty();
+}
+}  // namespace
+
+std::string schema_directory_parent(const char *db) {
+  if (!have_external_schemas) return {};
+  std::shared_lock lock(directory_mutex);
+  auto it = directory_parents.find(directory_key(db));
+  return it == directory_parents.end() ? std::string{} : it->second;
+}
+
+bool load_schema_directories(THD *thd) {
+  std::vector<const dd::Schema *> schemas;
+  if (thd->dd_client()->fetch_global_components(&schemas)) return true;
+  for (const dd::Schema *schema : schemas) {
+    if (!schema->options().exists("data_directory")) continue;
+    dd::String_type parent;
+    if (schema->options().get("data_directory", &parent)) return true;
+    set_schema_directory(schema->name().c_str(), parent.c_str());
+  }
+  return false;
+}
 
 /**
   Create a database

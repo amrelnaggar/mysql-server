@@ -909,7 +909,10 @@ size_t build_table_filename(char *buff, size_t bufflen, const char *db,
 
   char *end = buff + bufflen;
   /* Don't add FN_ROOTDIR if mysql_data_home already includes it */
-  char *pos = my_stpnmov(buff, mysql_data_home, bufflen);
+  const std::string parent = schema_directory_parent(db);
+  const char *root = parent.empty() ? mysql_data_home : parent.c_str();
+  const size_t root_len = parent.empty() ? mysql_data_home_len : parent.size();
+  char *pos = my_stpnmov(buff, root, bufflen);
   size_t rootdir_len = strlen(FN_ROOTDIR);
   if (pos - rootdir_len >= buff &&
       memcmp(pos - rootdir_len, FN_ROOTDIR, rootdir_len) != 0)
@@ -926,8 +929,9 @@ size_t build_table_filename(char *buff, size_t bufflen, const char *db,
     we can use 'was_truncated' OUTPARAM
   */
   *was_truncated = false;
-  if (pos == end && (bufflen < mysql_data_home_len + rootdir_len + db_len +
-                                   strlen(FN_ROOTDIR) + tab_len + strlen(ext)))
+  if (pos == end && bufflen < root_len + rootdir_len + db_len +
+                                  strlen(FN_ROOTDIR) + tab_len +
+                                  (ext ? strlen(ext) : 0))
     *was_truncated = true;
 
   DBUG_PRINT("exit", ("buff: '%s'", buff));

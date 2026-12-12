@@ -686,6 +686,13 @@ extern "C" MYSQL_PLUGIN_IMPORT char server_version[SERVER_VERSION_LENGTH];
 extern char server_version_with_update[SERVER_VERSION_LENGTH];
 extern MYSQL_PLUGIN_IMPORT char mysql_real_data_home[];
 extern char mysql_unpacked_real_data_home[];
+
+/** Restore external schema directories from the dictionary at startup. */
+bool load_schema_directories(THD *thd);
+
+/** Return the cached external parent, or an empty string for the datadir. */
+std::string schema_directory_parent(const char *db);
+
 extern MYSQL_PLUGIN_IMPORT struct System_variables global_system_variables;
 extern char default_logfile_name[FN_REFLEN];
 extern bool log_bin_supplied;

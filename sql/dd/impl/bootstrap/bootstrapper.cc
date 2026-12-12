@@ -945,7 +945,7 @@ bool restart_dictionary(THD *thd) {
                         d->get_actual_dd_version(thd)) ||
       upgrade::do_server_upgrade_checks(thd) || upgrade::upgrade_tables(thd) ||
       repopulate_charsets_and_collations(thd) || verify_contents(thd) ||
-      update_versions(thd)) {
+      update_versions(thd) || load_schema_directories(thd)) {
     bootstrap_error_handler.set_log_error(true);
     thd->pop_internal_handler();
     return true;
