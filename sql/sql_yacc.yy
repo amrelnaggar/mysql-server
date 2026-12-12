@@ -6633,12 +6633,17 @@ alter_database_option:
 
 opt_create_database_options:
           %empty {}
-        | create_database_options {}
-        ;
-
-create_database_options:
-          create_database_option {}
-        | create_database_options create_database_option {}
+        | opt_create_database_options create_database_option {}
+        | opt_create_database_options DATA_SYM DIRECTORY_SYM opt_equal TEXT_STRING_filesystem
+          {
+            if ((Lex->create_info->used_fields & HA_CREATE_USED_DATADIR) ||
+                $5.length != strlen($5.str)) {
+              my_error(ER_WRONG_ARGUMENTS, MYF(0), "DATA DIRECTORY");
+              MYSQL_YYABORT;
+            }
+            Lex->create_info->data_file_name = $5.str;
+            Lex->create_info->used_fields |= HA_CREATE_USED_DATADIR;
+          }
         ;
 
 create_database_option:

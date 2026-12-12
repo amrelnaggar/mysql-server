@@ -522,12 +522,43 @@ bool mysql_create_db(THD *thd, const char *db, HA_CREATE_INFO *create_info) {
     store_in_dd = false;
   }
 
+  const char *parent = create_info->data_file_name;
+  if (parent && (thd->variables.sql_mode & MODE_NO_DIR_IN_CREATE)) {
+    push_warning_printf(thd, Sql_condition::SL_WARNING, WARN_OPTION_IGNORED,
+                        ER_THD(thd, WARN_OPTION_IGNORED), "DATA DIRECTORY");
+    parent = nullptr;
+  }
+
+  // Publish under exclusive schema MDL so the DDL log and storage
+  // engines resolve the same directory as the SQL layer. Undo on failure.
+  char resolved[FN_REFLEN];
+  bool registered = false;
+  auto restore_directory = create_scope_guard([&] {
+    if (registered) set_schema_directory(db, nullptr);
+  });
+  if (store_in_dd && parent) {
+    if (check_global_access(thd, FILE_ACL)) return true;
+    MY_STAT info;
+    if (!test_if_hard_path(parent) || strlen(parent) >= FN_REFLEN ||
+        my_realpath(resolved, parent, MYF(0)) ||
+        strlen(resolved) >= FN_REFLEN - 1 || test_if_data_home_dir(resolved) ||
+        !mysql_file_stat(key_file_misc, resolved, &info, MYF(0)) ||
+        !MY_S_ISDIR(info.st_mode)) {
+      my_error(ER_WRONG_ARGUMENTS, MYF(0), "DATA DIRECTORY");
+      return true;
+    }
+    convert_dirname(resolved, resolved, nullptr);
+    parent = resolved;
+    set_schema_directory(db, parent);
+    registered = true;
+  }
+
   /* Check directory */
   char path[FN_REFLEN + 16];
   bool was_truncated;
   const size_t path_len = build_table_filename(path, sizeof(path) - 1, db, "",
                                                "", 0, &was_truncated);
-  if (was_truncated) {
+  if (was_truncated || (parent && path_len >= FN_REFLEN)) {
     my_error(ER_IDENT_CAUSES_TOO_LONG_PATH, MYF(0), sizeof(path) - 1, path);
     return true;
   }
@@ -575,12 +606,23 @@ bool mysql_create_db(THD *thd, const char *db, HA_CREATE_INFO *create_info) {
       return true;
     }
 
+    // Reserve the external directory before registering an undo record.
+    // A failed mkdir must never let rollback remove an existing directory.
+    if (parent && my_mkdir(path, 0777, MYF(0)) < 0) {
+      char errbuf[MYSQL_ERRMSG_SIZE];
+      my_error(ER_SCHEMA_DIR_CREATE_FAILED, MYF(0), db, my_errno(),
+               my_strerror(errbuf, sizeof(errbuf), my_errno()));
+      return true;
+    }
     log_ddl = !opt_initialize && use_ddl_log_for_schema_ddl();
-    if (log_ddl && ha_log_ddl_create_schema(db)) return true;
+    if (log_ddl && ha_log_ddl_create_schema(db)) {
+      if (parent) rmdir(path);
+      return true;
+    }
 
     /*
-      If CREATE SCHEMA crashes here, we'll have DELETE_SCHEMA_DIRECTORY_LOG
-      committed but won't have corresponding schema directory.
+      For a local schema, a crash here leaves DELETE_SCHEMA_DIRECTORY_LOG
+      committed before creation of the corresponding schema directory.
       Recovery should ignore the fact that directory doesn't exist and
       succeed.
 
@@ -589,10 +631,10 @@ bool mysql_create_db(THD *thd, const char *db, HA_CREATE_INFO *create_info) {
     */
     DBUG_EXECUTE_IF("MAKE_SERVER_ABORT_BEFORE_SCHEMA_DIR", DBUG_SUICIDE(););
 
-    if (my_mkdir(path, 0777, MYF(0)) < 0) {
+    if (!parent && my_mkdir(path, 0777, MYF(0)) < 0) {
       char errbuf[MYSQL_ERRMSG_SIZE];
       my_error(ER_SCHEMA_DIR_CREATE_FAILED, MYF(0), db, my_errno(),
-               my_strerror(errbuf, MYSQL_ERRMSG_SIZE, my_errno()));
+               my_strerror(errbuf, sizeof(errbuf), my_errno()));
       return true;
     }
   }
@@ -618,7 +660,7 @@ bool mysql_create_db(THD *thd, const char *db, HA_CREATE_INFO *create_info) {
     set_db_default_charset(thd, create_info);
 
     if (dd::create_schema(thd, db, create_info->default_table_charset,
-                          encrypt_schema)) {
+                          encrypt_schema, parent)) {
       /*
         We could be here due an deadlock or some error reported
         by DD API framework. We remove the database directory
@@ -653,6 +695,7 @@ bool mysql_create_db(THD *thd, const char *db, HA_CREATE_INFO *create_info) {
   if (trans_commit_stmt(thd) || trans_commit(thd)) return true;
 
   failed = false;
+  restore_directory.release();
   my_ok(thd, 1);
   return false;
 }
@@ -1122,6 +1165,8 @@ bool mysql_rm_db(THD *thd, const LEX_CSTRING &db, bool if_exists) {
       return true;
     }
   }
+
+  if (schema && have_external_schemas) set_schema_directory(db.str, nullptr);
 
   /*
     If this database was the client's selected database, we silently

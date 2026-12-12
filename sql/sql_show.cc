@@ -1350,6 +1350,7 @@ bool mysqld_show_create_db(THD *thd, char *dbname,
     return true;
   }
 
+  dd::String_type data_directory;
   bool is_encrypted_schema = false;
   if (is_infoschema_db(dbname)) {
     create.default_table_charset = system_charset_info;
@@ -1378,6 +1379,9 @@ bool mysqld_show_create_db(THD *thd, char *dbname,
       create.default_table_charset = thd->collation();
 
     is_encrypted_schema = schema->default_encryption();
+    if (schema->options().exists("data_directory") &&
+        schema->options().get("data_directory", &data_directory))
+      return true;
   }
   mem_root_deque<Item *> field_list(thd->mem_root);
   field_list.push_back(new Item_empty_string("Database", NAME_CHAR_LEN));
@@ -1413,6 +1417,12 @@ bool mysqld_show_create_db(THD *thd, char *dbname,
   else
     buffer.append(STRING_WITH_LEN("'N'"));
   buffer.append(STRING_WITH_LEN(" */"));
+
+  if (!data_directory.empty() &&
+      !(thd->variables.sql_mode & MODE_NO_DIR_IN_CREATE)) {
+    buffer.append(STRING_WITH_LEN(" DATA DIRECTORY="));
+    append_unescaped(&buffer, data_directory.c_str(), data_directory.size());
+  }
 
   /*
     The read only option is not supported by the CREATE SCHEMA syntax,

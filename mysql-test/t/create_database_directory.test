@@ -1,0 +1,68 @@
+--source include/not_windows.inc
+--source include/have_myisam.inc
+
+--disable_query_log
+--disable_result_log
+let $root= $MYSQLTEST_VARDIR/tmp/db_directory;
+let $datadir= `SELECT @@datadir`;
+--mkdir $root
+eval CREATE DATABASE db_ext CHARACTER SET latin1 DATA DIRECTORY='$root' DEFAULT ENCRYPTION='N';
+--error 1
+--file_exists $datadir/db_ext
+CREATE TABLE db_ext.t (id INT) ENGINE=MyISAM;
+INSERT INTO db_ext.t VALUES (42);
+--file_exists $root/db_ext/t.MYD
+--file_exists $root/db_ext/t.MYI
+CREATE TABLE db_ext.t_innodb (id INT) ENGINE=InnoDB;
+INSERT INTO db_ext.t_innodb VALUES (17);
+if (`SELECT @@innodb_file_per_table`)
+{
+  --file_exists $root/db_ext/t_innodb.ibd
+  CREATE TABLE db_ext.x LIKE db_ext.t_innodb;
+  ALTER TABLE db_ext.x ADD COLUMN k INT, ALGORITHM=COPY;
+  RENAME TABLE db_ext.x TO db_ext.y;
+  --file_exists $root/db_ext/y.ibd
+}
+eval CREATE DATABASE IF NOT EXISTS db_ext DATA DIRECTORY '$root';
+--enable_result_log
+--enable_query_log
+--replace_result $root EXTERNAL
+SHOW CREATE DATABASE db_ext;
+SELECT * FROM db_ext.t;
+--disable_query_log
+--disable_result_log
+DROP DATABASE db_ext;
+
+# DROP must have removed the external directory. Never adopt an existing one.
+--mkdir $root/db_ext
+--error ER_SCHEMA_DIR_EXISTS
+eval CREATE DATABASE db_ext DATA DIRECTORY='$root';
+--rmdir $root/db_ext
+--rmdir $root
+
+--error ER_WRONG_ARGUMENTS
+CREATE DATABASE db_ext DATA DIRECTORY='relative';
+--error ER_WRONG_ARGUMENTS
+eval CREATE DATABASE db_ext DATA DIRECTORY='$datadir';
+--error ER_WRONG_ARGUMENTS
+eval CREATE DATABASE db_ext DATA DIRECTORY='$root' DATA DIRECTORY='$root';
+--error ER_PARSE_ERROR
+ALTER DATABASE test DATA DIRECTORY='relative';
+
+CREATE USER db_dir_user@localhost;
+GRANT CREATE ON db_ext.* TO db_dir_user@localhost;
+connect (limited,localhost,db_dir_user,,*NO-ONE*);
+--error ER_SPECIFIC_ACCESS_DENIED_ERROR
+eval CREATE DATABASE db_ext DATA DIRECTORY='$MYSQLTEST_VARDIR/tmp';
+disconnect limited;
+connection default;
+DROP USER db_dir_user@localhost;
+
+SET sql_mode='NO_DIR_IN_CREATE';
+CREATE DATABASE db_ext DATA DIRECTORY='ignored';
+CREATE TABLE db_ext.t (id INT) ENGINE=MyISAM;
+--file_exists $datadir/db_ext/t.MYD
+DROP DATABASE db_ext;
+SET sql_mode=DEFAULT;
+--enable_result_log
+--enable_query_log

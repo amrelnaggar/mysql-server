@@ -1,0 +1,6 @@
+SHOW CREATE DATABASE db_ext;
+Database	Create Database
+db_ext	CREATE DATABASE `db_ext` /*!40100 DEFAULT CHARACTER SET latin1 */ /*!80016 DEFAULT ENCRYPTION='N' */ DATA DIRECTORY='EXTERNAL/'
+SELECT * FROM db_ext.t;
+id
+42

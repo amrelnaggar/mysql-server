@@ -1,0 +1,2 @@
+--skip-symbolic-links
+--innodb-directories=$MYSQLTEST_VARDIR/tmp
