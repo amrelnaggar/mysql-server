@@ -23508,7 +23508,9 @@ static MYSQL_SYSVAR_STR(directories, srv_innodb_directories,
                         PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_READONLY |
                             PLUGIN_VAR_NOPERSIST,
                         "List of directories 'dir1;dir2;..;dirN' to scan for "
-                        "tablespace files. Default is to scan "
+                        "tablespace files. One wildcard component is allowed "
+                        "between literal directories, e.g. /home/*/mysql. "
+                        "Default is to scan "
                         "'innodb-data-home-dir;innodb-undo-directory;datadir'",
                         nullptr, nullptr, nullptr);
 

@@ -1,0 +1,52 @@
+--source include/not_windows.inc
+--disable_query_log
+--disable_result_log
+
+# Both users are added after startup. Only the mysql subtree should match.
+let $alice= $MYSQLTEST_VARDIR/tmp/wc_alice;
+let $bob= $MYSQLTEST_VARDIR/tmp/wc_bob;
+--mkdir $alice
+--mkdir $alice/mysql
+--mkdir $alice/mysql/sub
+--mkdir $alice/mysql_backup
+--mkdir $alice/mail
+--mkdir $alice/mail/mysql
+--mkdir $bob
+--mkdir $bob/mysql
+SET innodb_strict_mode=ON;
+eval CREATE DATABASE wc_db DATA DIRECTORY='$alice/mysql';
+CREATE TABLE wc_db.t (id INT PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO wc_db.t VALUES (17);
+eval CREATE TABLE test.wc_b (id INT) ENGINE=InnoDB DATA DIRECTORY='$bob/mysql';
+eval CREATE TABLE test.wc_sub (id INT) ENGINE=InnoDB DATA DIRECTORY='$alice/mysql/sub';
+--file_exists $alice/mysql/wc_db/t.ibd
+--file_exists $bob/mysql/test/wc_b.ibd
+--file_exists $alice/mysql/sub/test/wc_sub.ibd
+
+--error ER_WRONG_FILE_NAME
+eval CREATE TABLE test.wc_bad (id INT) ENGINE=InnoDB DATA DIRECTORY='$alice/mail';
+--error ER_WRONG_FILE_NAME
+eval CREATE TABLE test.wc_bad (id INT) ENGINE=InnoDB DATA DIRECTORY='$alice/mail/mysql';
+--error ER_WRONG_FILE_NAME
+eval CREATE TABLE test.wc_bad (id INT) ENGINE=InnoDB DATA DIRECTORY='$alice/mysql_backup';
+
+--enable_result_log
+--enable_query_log
+SELECT * FROM wc_db.t;
+--disable_query_log
+--disable_result_log
+DROP TABLE test.wc_b, test.wc_sub;
+DROP DATABASE wc_db;
+SET innodb_strict_mode=DEFAULT;
+--rmdir $bob/mysql/test
+--rmdir $bob/mysql
+--rmdir $bob
+--rmdir $alice/mysql/sub/test
+--rmdir $alice/mysql/sub
+--rmdir $alice/mysql
+--rmdir $alice/mysql_backup
+--rmdir $alice/mail/mysql
+--rmdir $alice/mail
+--rmdir $alice
+--enable_result_log
+--enable_query_log

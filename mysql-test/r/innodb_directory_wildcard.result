@@ -1,0 +1,3 @@
+SELECT * FROM wc_db.t;
+id
+17

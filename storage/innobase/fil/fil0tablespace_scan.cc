@@ -29,6 +29,10 @@ this program; if not, write to the Free Software Foundation, Inc.,
 The scanned tablespaces at startup */
 
 #include "fil0tablespace_scan.h"
+
+#include <filesystem>
+#include <iterator>
+
 #include "os0thread-create.h" /* par_for */
 #include "scope_guard.h"
 
@@ -62,7 +66,8 @@ void Scanned_tablespace_dirs::warn_ignore(std::string ignore_path,
   ib::warn(ER_IB_MSG_IGNORE_SCAN_PATH, ignore_path.c_str(), reason);
 }
 
-void Scanned_tablespace_dirs::add_path(const std::string &path_in) {
+void Scanned_tablespace_dirs::add_path(const std::string &path_in,
+                                       Scanned_dirs_and_files *siblings) {
   /* Ignore an invalid path. */
   if (path_in == "") {
     return;
@@ -124,9 +129,109 @@ void Scanned_tablespace_dirs::add_path(const std::string &path_in) {
     }
   }
 
-  m_scanned_dirs_and_files.push_back(
-      Scanned_tablespace_dir_and_files{found_path.path()});
-  return;
+  auto &dest = siblings ? *siblings : m_scanned_dirs_and_files;
+  dest.emplace_back(found_path.path());
+}
+
+bool Scanned_tablespace_dirs::Scan_pattern::matches(
+    const std::string &absolute_path) const {
+  if (absolute_path.compare(0, prefix.size(), prefix) != 0 ||
+      absolute_path.size() <= prefix.size() ||
+      absolute_path[prefix.size()] == '.') {
+    return false;
+  }
+  const auto sep = absolute_path.find(OS_PATH_SEPARATOR, prefix.size());
+  if (sep == std::string::npos || sep == prefix.size() ||
+      absolute_path.compare(sep + 1, suffix.size(), suffix) != 0) {
+    return false;
+  }
+  const auto end = sep + 1 + suffix.size();
+  return end == absolute_path.size() || absolute_path[end] == OS_PATH_SEPARATOR;
+}
+
+bool Scanned_tablespace_dirs::contains(const std::string &path) const {
+  const Fil_path descendant{path};
+  if (!m_scan_patterns.empty()) {
+    const auto absolute = descendant.abs_path();
+    for (const auto &pattern : m_scan_patterns) {
+      if (pattern.matches(absolute)) return true;
+    }
+  }
+  for (const auto &dir : m_scanned_dirs_and_files) {
+    if (dir.root().is_same_as(descendant) || dir.root().is_ancestor(descendant))
+      return true;
+  }
+  return false;
+}
+
+void Scanned_tablespace_dirs::add_pattern(const std::string &path) {
+  namespace fs = std::filesystem;
+  const auto star = path.find('*');
+  if (star == 0 || path[star - 1] != OS_PATH_SEPARATOR ||
+      star + 2 >= path.size() || path[star + 1] != OS_PATH_SEPARATOR ||
+      path.find('*', star + 1) != std::string::npos) {
+    warn_ignore(path, "expected a single wildcard component, e.g. /home/*/mysql");
+    return;
+  }
+
+  const fs::path base(path.substr(0, star));
+  fs::path suffix;
+  for (const auto &part : fs::path(path.substr(star + 2))) {
+    if (part.empty()) continue;
+    if (part.has_root_path() || part.string().front() == '.') {
+      warn_ignore(path, "expected a literal relative directory after '*'.");
+      return;
+    }
+    suffix /= part;
+  }
+
+  std::error_code ec;
+  const auto root = fs::canonical(base, ec);
+  if (!base.is_absolute() || ec || root == root.root_path() || suffix.empty()) {
+    warn_ignore(path, "expected an absolute non-root directory and a suffix.");
+    return;
+  }
+
+  fs::directory_iterator entries(root, ec);
+  if (ec) {
+    warn_ignore(path, "cannot enumerate the wildcard parent directory.");
+    return;
+  }
+  auto prefix = Fil_path::get_real_path(root.string());
+  if (prefix.empty()) {
+    warn_ignore(path, "cannot resolve the wildcard parent directory.");
+    return;
+  }
+  Fil_path::append_separator(prefix);
+  auto tail = suffix.string();
+  if (lower_case_file_system) Fil_path::to_lower(tail);
+  m_scan_patterns.push_back({prefix, tail});
+
+  // Matches of one rule are disjoint. Check them against previously
+  // registered roots, without comparing every pair of user directories.
+  Scanned_dirs_and_files siblings;
+
+  // Inspect the literal suffix directly. Never walk the user's other trees
+  // or follow a link in the wildcard component or its suffix.
+  for (const fs::directory_iterator end; entries != end; entries.increment(ec)) {
+    const auto &entry = *entries;
+    if (entry.path().filename().string().front() == '.' ||
+        !fs::is_directory(entry.symlink_status(ec))) continue;
+    auto candidate = entry.path();
+    bool valid = true;
+    for (const auto &part : suffix) {
+      candidate /= part;
+      if (!fs::is_directory(fs::symlink_status(candidate, ec))) {
+        valid = false;
+        break;
+      }
+    }
+    if (valid) add_path(candidate.string(), &siblings);
+  }
+  if (ec) warn_ignore(path, "failed to finish enumerating the scan directory.");
+  m_scanned_dirs_and_files.insert(m_scanned_dirs_and_files.end(),
+                                  std::make_move_iterator(siblings.begin()),
+                                  std::make_move_iterator(siblings.end()));
 }
 
 void Scanned_tablespace_dirs::add_paths(const std::string &str,
@@ -145,7 +250,11 @@ void Scanned_tablespace_dirs::add_paths(const std::string &str,
 
     const auto path = str.substr(start, end - start);
 
-    add_path(path);
+    if (path.find('*') == std::string::npos) {
+      add_path(path);
+    } else {
+      add_pattern(path);
+    }
   }
 }
 
@@ -268,7 +377,7 @@ void Scanned_tablespace_dirs::add_scan_dirs(const std::string &in_directories) {
 dberr_t Scanned_tablespace_dirs::scan() {
   Scanned_files ibd_files;
   Scanned_files undo_files;
-  uint16_t count = 0;
+  size_t count = 0;
   bool print_msg = false;
   auto start_time = std::chrono::steady_clock::now();
 

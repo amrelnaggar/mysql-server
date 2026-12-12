@@ -33,9 +33,8 @@ namespace ib::fil {
 using Space_id_set = std::set<space_id_t>;
 using Dirs = std::vector<std::string>;
 
-/* uint16_t is the index into Scanned_tablespace_dirs::m_scanned_dirs_and_files
- */
-using Scanned_files = std::vector<std::pair<uint16_t, std::string>>;
+/* Index into m_scanned_dirs_and_files and relative filename. */
+using Scanned_files = std::vector<std::pair<size_t, std::string>>;
 
 /** A directory and tablespace files discovered under it during startup. */
 class Scanned_tablespace_dir_and_files {
@@ -252,17 +251,7 @@ class Scanned_tablespace_dirs {
   /** Determine if this Fil_path contains the path provided.
   @param[in]  path  file or directory path to compare.
   @return true if this Fil_path contains path */
-  [[nodiscard]] bool contains(const std::string &path) const {
-    const Fil_path descendant{path};
-
-    for (const auto &dir : m_scanned_dirs_and_files) {
-      if (dir.root().is_same_as(descendant) ||
-          dir.root().is_ancestor(descendant)) {
-        return true;
-      }
-    }
-    return false;
-  }
+  [[nodiscard]] bool contains(const std::string &path) const;
 
   /** Get the list of directories that InnoDB knows about.
   @return the list of directories 'dir1;dir2;....;dirN' */
@@ -313,8 +302,20 @@ class Scanned_tablespace_dirs {
   /** Add a single path specification to this list of tablespace directories.
   Convert it to an absolute path. Check if the path is valid.  Ignore
   unreadable, duplicate or invalid directories.
-  @param[in]  str  Path specification to tokenize */
-  void add_path(const std::string &str);
+  @param[in] path_in Directory to register
+  @param[out] siblings Optional batch of disjoint wildcard matches */
+  void add_path(const std::string &path_in,
+                Scanned_dirs_and_files *siblings = nullptr);
+
+  /** Match exactly one non-hidden directory between two literal paths.
+  Keep the rules after discovery for directories created at runtime. */
+  struct Scan_pattern {
+    std::string prefix;
+    std::string suffix;
+    bool matches(const std::string &absolute_path) const;
+  };
+  std::vector<Scan_pattern> m_scan_patterns;
+  void add_pattern(const std::string &path);
 
   /** Add a delimited list of path specifications to this list of tablespace
   directories. Convert relative paths to absolute paths. Check if the paths
