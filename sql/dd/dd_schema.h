@@ -48,7 +48,8 @@ bool schema_exists(THD *thd, const char *schema_name, bool *exists);
 /** Create a schema record into dd.schemata. */
 bool create_schema(THD *thd, const char *schema_name,
                    const CHARSET_INFO *charset_info,
-                   const bool default_encryption);
+                   const bool default_encryption,
+                   const char *data_directory = nullptr);
 
 /**
   Acquire MDL on schema name.

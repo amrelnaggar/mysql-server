@@ -34,6 +34,7 @@
 #include "sql/dd/cache/dictionary_client.h"  // dd::cache::Dictionary_client
 #include "sql/dd/dd.h"                       // dd::get_dictionary
 #include "sql/dd/impl/utils.h"               // dd::my_time_t_to_ull_datetime()
+#include "sql/dd/properties.h"
 #include "sql/dd/types/schema.h"             // dd::Schema
 #include "sql/item_create.h"
 #include "sql/mdl.h"
@@ -60,7 +61,8 @@ bool schema_exists(THD *thd, const char *schema_name, bool *exists) {
 }
 
 bool create_schema(THD *thd, const char *schema_name,
-                   const CHARSET_INFO *charset_info, bool default_encryption) {
+                   const CHARSET_INFO *charset_info, bool default_encryption,
+                   const char *data_directory) {
   // Create dd::Schema object.
   std::unique_ptr<dd::Schema> schema(dd::create_object<dd::Schema>());
 
@@ -69,6 +71,9 @@ bool create_schema(THD *thd, const char *schema_name,
   assert(charset_info);
   schema->set_default_collation_id(charset_info->number);
   schema->set_default_encryption(default_encryption);
+  if (data_directory &&
+      schema->options().set("data_directory", String_type(data_directory)))
+    return true;
 
   // Get statement start time.
   ulonglong ull_curtime = my_time_t_to_ull_datetime(thd->query_start_in_secs());
